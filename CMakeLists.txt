@@ -230,13 +230,9 @@ if(TARGET MovieVisualCaptureTests)
 endif()
 add_test(NAME movie_document_tracks COMMAND MovieDocumentTests)
 
-# Optional local integration validation, using the canonical Movie build tree.
-# Normal Movie builds consume the service client without building its server.
-option(CREATION_MOVIE_BUILD_VFS_SERVICE "Build the VFS service and streaming checks alongside Movie" OFF)
-if(CREATION_MOVIE_BUILD_VFS_SERVICE)
-    set(CREATION_VFS_COPY_SHARED_BIN OFF)
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../services/VfsService" "${CMAKE_CURRENT_BINARY_DIR}/VfsService")
-endif()
+# The VFS service is a suite service: every build of Movie brings it up to date and stages it beside the app.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/CMake/CreationSuiteBuildSettings.cmake")
+creation_suite_use_vfs_service(CreationMovieApp)
 
 foreach(webcam_target CreationMovieApp WebCamReceiverTests MovieVisualCaptureTests)
     if(TARGET ${webcam_target})
