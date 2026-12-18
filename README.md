@@ -20,7 +20,7 @@ The executable is `build/CreationMovieApp_artefacts/Debug/Djehuti Movie.exe`. Th
 
 Run the shared suite VFS service using the configured suite storage root. Movie projects contain a versioned `Project/movie-state.json` entry and imported media in that project container. External files enter through import; exports go to a user-selected destination. There is no second local project-file authority.
 
-The API discovery record is the VFS suite entry `agents/movie.json`. It contains the current loopback address and bearer token; do not publish that token. Discover command schemas through `/v1/commands`. Submit commands through `/v1/commands/<name>` and inspect the returned request through `/v1/requests/<requestId>`.
+The API discovery record is Movie's entry in the VFS service's live app registry (`GET /suite/apps`, running apps only; absent means Movie is not running). It contains the current loopback address and bearer token; do not publish that token. Discover command schemas through `/v1/commands`. Submit commands through `/v1/commands/<name>` and inspect the returned request through `/v1/requests/<requestId>`.
 
 For create, open, save, import, and export, command acceptance returns a `jobId`. Wait for the matching job in `/v1/app/jobs` to reach a terminal status. `completed` means the result has also been applied to the document. See the job contract in [Capabilities](docs/CAPABILITIES.md).
 

@@ -102,7 +102,13 @@ void exportSequence(const Sequence& sequence,const ExportOptions& options,std::a
         if(!w.scale)throw std::runtime_error("Export pixel conversion unavailable.");
         sws_setColorspaceDetails(w.scale,sws_getCoefficients(SWS_CS_ITU709),1,sws_getCoefficients(SWS_CS_ITU709),lossless?1:0,0,1<<16,1<<16);
         Renderer renderer(sequence,&cancel);
-        const int64_t frameCount=(int64_t)std::llround(sequence.duration()/sequence.frameSeconds());
+        // Render range: whole frames of the project timebase. Timeline times are start+n, media timestamps begin at zero.
+        const double fs=sequence.frameSeconds();
+        const int64_t firstFrame=(int64_t)std::llround(std::max(0.0,options.start)/fs);
+        const int64_t lastFrame=(int64_t)std::llround((options.end<0?sequence.duration():options.end)/fs);
+        const int64_t frameCount=lastFrame-firstFrame;
+        if(frameCount<1)throw std::runtime_error("The render range is shorter than one frame.");
+        const double origin=(double)firstFrame*fs;
         const int64_t sampleCount=(int64_t)std::llround(frameCount*sequence.frameSeconds()*48000);
         int64_t frame=0,sample=0;std::vector<float> sound((size_t)block*2);
         while(frame<frameCount || sample<sampleCount)
@@ -110,7 +116,7 @@ void exportSequence(const Sequence& sequence,const ExportOptions& options,std::a
             if(cancel.load())throw std::runtime_error("Export cancelled.");
             if(frame<frameCount && (sample>=sampleCount || frame*sequence.frameSeconds()<=(double)sample/48000))
             {
-                const auto image=renderer.video(frame*sequence.frameSeconds(),width,height);
+                const auto image=renderer.video(origin+frame*sequence.frameSeconds(),width,height);
                 juce::Image::BitmapData data(image,juce::Image::BitmapData::readOnly);
                 checked(av_frame_make_writable(w.vf),"Prepare video frame");
                 const uint8_t* src[]{data.data,nullptr,nullptr,nullptr};int strides[]{data.lineStride,0,0,0};
@@ -121,7 +127,7 @@ void exportSequence(const Sequence& sequence,const ExportOptions& options,std::a
             else
             {
                 const int count=(int)std::min<int64_t>(block,sampleCount-sample);
-                renderer.audio((double)sample/48000,count,48000,sound.data());
+                renderer.audio(origin+(double)sample/48000,count,48000,sound.data());
                 checked(av_frame_make_writable(w.af),"Prepare audio frame");w.af->nb_samples=count;w.af->pts=sample;
                 const uint8_t* src[]{(const uint8_t*)sound.data()};
                 checked(swr_convert(w.resample,w.af->data,count,src,count),"Convert output audio");w.send(a,w.as,w.af);sample+=count;

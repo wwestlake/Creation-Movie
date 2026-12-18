@@ -50,6 +50,11 @@ struct Sequence
     std::vector<Transition> transitions;
     // Stable ownership; TimelineClip::trackIndex is only a shared-helper/render adapter.
     std::map<juce::String, juce::String> clipTracks;
+    // Narration (voice synthesis): the script segments and project pronunciation overrides. Plain JSON arrays so the
+    // saved document keeps exactly what was said, with which provider/model/voice/settings. See MovieVoice.h.
+    juce::var narration { juce::Array<juce::var>() };          // [{id,text,providerId,modelId,voiceId,params,trackId,start,clipId,mediaId,...}]
+    juce::var narrationLexicon { juce::Array<juce::var>() };   // [{word,spoken,caseSensitive}]
+    int findNarration(const juce::String& segmentId) const;
     int findTrack(const juce::String&) const;
     juce::String owner(const Clip&) const;
     bool trackEnabled(const Clip&) const;

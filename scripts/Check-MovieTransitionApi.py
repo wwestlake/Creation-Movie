@@ -29,7 +29,7 @@ deadline = time.monotonic() + 180
 while True:
     try:
         heartbeat = json.loads(args.heartbeat.read_text(encoding='utf-8'))
-        discovery = http('http://127.0.0.1:' + str(heartbeat['httpPort']) + '/suite/entry?path=agents/movie.json')
+        discovery = ({a['app']: a for a in http('http://127.0.0.1:' + str(heartbeat['httpPort']) + '/suite/apps')})['movie']
         base, token = discovery['baseUrl'], discovery['token']
         commands = http(base + '/v1/commands', token=token)
         assert all('movie.transition.' + op in commands for op in ('list', 'get', 'catalog', 'validate', 'create', 'update', 'remove'))

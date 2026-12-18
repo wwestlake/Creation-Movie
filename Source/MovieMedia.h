@@ -45,7 +45,7 @@ private:
     double nextAudioTime=-1;int audioRate=0;
 };
 
-struct ExportOptions { juce::File destination; juce::String preset {"mp4"}; int width=0,height=0; bool overwrite=false; };
+struct ExportOptions { juce::File destination; juce::String preset {"mp4"}; int width=0,height=0; bool overwrite=false; double start=0,end=-1; };   // start/end: timeline seconds of the rendered range; end<0 = to the end of the timeline
 void exportSequence(const Sequence&,const ExportOptions&,std::atomic<bool>& cancel,const std::function<void(double)>& progress);
 juce::String codecVersion();
 }

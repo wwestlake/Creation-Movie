@@ -7,7 +7,9 @@ public:
 #endif
     explicit Timeline(MainComponent& o) : owner(o)
     {
-        addAndMakeVisible(add); addAndMakeVisible(remove);addAndMakeVisible(addTransition); addAndMakeVisible(scroll);
+        addAndMakeVisible(add); addAndMakeVisible(remove);addAndMakeVisible(addTransition); addAndMakeVisible(stackBtn); addAndMakeVisible(scroll);
+        stackBtn.setButtonText("Takes: stacked");stackBtn.setTooltip("Show overlapping clips in separate sub-lanes, or on top of each other");
+        stackBtn.onClick=[this]{stackTakes=!stackTakes;stackBtn.setButtonText(stackTakes?"Takes: stacked":"Takes: overlaid");repaint();};
         addAndMakeVisible(rename); rename.setVisible(false);
         addTransition.onClick=[this]{owner.showTransition({},owner.selectedClip);};
         add.onClick=[this]{owner.addTrackMenu(&add);};
@@ -30,8 +32,41 @@ public:
     void resized() override
     {
         add.setBounds(6,3,110,25); remove.setBounds(122,3,108,25);
-        addTransition.setBounds(242,3,110,25);
+        addTransition.setBounds(242,3,110,25);stackBtn.setBounds(358,3,120,25);
         scroll.setBounds(getWidth()-14,top,14,std::max(0,getHeight()-top)); sync();
+    }
+    // Sub-lane of a clip within its track when overlapping clips are stacked (greedy interval packing, ordered by start).
+    template<class Clip> std::pair<int,int> subLane(const Clip& target) const
+    {
+        if(!stackTakes)return {0,1};
+        const auto& seq=owner.document.sequence;const auto id=seq.owner(target);
+        std::vector<const Clip*> v;for(const auto& c:seq.clips)if(seq.owner(c)==id)v.push_back(&c);
+        std::stable_sort(v.begin(),v.end(),[](const Clip* a,const Clip* b){return a->startSeconds<b->startSeconds;});
+        std::vector<double> ends;int mine=0;
+        for(const auto* c:v)
+        {
+            int l=-1;for(size_t k=0;k<ends.size();++k)if(c->startSeconds>=ends[k]-1e-6){l=(int)k;break;}
+            if(l<0){l=(int)ends.size();ends.push_back(0);}
+            ends[(size_t)l]=c->startSeconds+c->durationSeconds;if(c==&target)mine=l;
+        }
+        return {mine,std::max(1,(int)ends.size())};
+    }
+    template<class Clip,class Track> bool clipRowHit(const Clip& c,const Track& t,int my) const
+    {
+        const auto sl=subLane(c);if(sl.second<2)return true;
+        const int full=t.heightPixels-8,h=full/sl.second;const int y0=laneY(owner.document.sequence.findTrack(t.id))+3+sl.first*h;
+        return my>=y0 && my<y0+h;
+    }
+    // Mirrors the document's clip/track compatibility rule so a drop can be judged before it is attempted.
+    template<class Clip> bool dropValid(const Clip& dc,int lane) const
+    {
+        const auto& tracks=owner.document.sequence.tracks;
+        if(lane<0 || lane>=(int)tracks.size())return false;
+        const auto& t=tracks[(size_t)lane];
+        if(t.legacyMixed)return true;
+        if(t.type=="audio")return dc.kind==creation::timeline::ClipKind::audio;
+        if(t.type=="video")return dc.kind==creation::timeline::ClipKind::video;
+        return false;
     }
     int laneY(int index) const
     {
@@ -145,7 +180,7 @@ public:
         for(const auto& c:seq.clips)
         {
             const int index=seq.findTrack(seq.owner(c));if(index<0)continue;
-            const int y=laneY(index)+3,h=seq.tracks[(size_t)index].heightPixels-8;
+            const auto sl=subLane(c);const int full=seq.tracks[(size_t)index].heightPixels-8,h=full/sl.second,y=laneY(index)+3+sl.first*h;
             if(y+h<top || y>getHeight())continue;
             const int x=headerW+(int)std::lround((c.startSeconds-owner.visibleStart)*pps);
             const int width=std::max(6,(int)std::lround(c.durationSeconds*pps));
@@ -156,6 +191,29 @@ public:
             g.setColour(c.id==owner.selectedClip?juce::Colours::yellow:juce::Colours::silver);g.drawRoundedRectangle(box.toFloat(),4,1);
             g.setFont(juce::FontOptions(12));g.drawText(c.displayName,box.reduced(6),juce::Justification::centredLeft,true);
             g.restoreState();
+        }
+        if(dragging && dragClip.isNotEmpty())
+        {
+            const int ci=seq.findClip(dragClip),li=laneAt(dragPos.y);
+            if(ci>=0)
+            {
+                const auto& dc=seq.clips[(size_t)ci];
+                const bool ok=dropValid(dc,li);const auto tint=ok?juce::Colour(0xff22c55e):juce::Colour(0xffef4444);
+                if(li>=0)
+                {
+                    const int ly=laneY(li),lh=seq.tracks[(size_t)li].heightPixels;
+                    g.setColour(tint.withAlpha(0.14f));g.fillRect(headerW,ly,getWidth()-headerW,lh);
+                    g.setColour(tint);
+                    if(ok)g.drawRect(headerW,ly,getWidth()-headerW,lh,2);
+                    else{g.fillRect(headerW,ly,getWidth()-headerW,3);g.fillRect(headerW,ly+lh-3,getWidth()-headerW,3);}   // red line = cannot drop here
+                }
+                const int gx=headerW+(int)std::lround((timeAt(dragPos.x)-dragOffset-owner.visibleStart)*pps),gw=std::max(6,(int)std::lround(dc.durationSeconds*pps));
+                const juce::Rectangle<int> ghost(gx,dragPos.y-12,gw,24);
+                g.setColour(tint.withAlpha(0.35f));g.fillRoundedRectangle(ghost.toFloat(),4);
+                g.setColour(tint);g.drawRoundedRectangle(ghost.toFloat(),4,1.5f);
+                if(ok)g.fillRect(gx,top,2,getHeight()-top);   // green drop-time marker
+                g.setFont(juce::FontOptions(12));g.drawText(dc.displayName,ghost.reduced(6,0),juce::Justification::centredLeft,true);
+            }
         }
         for(const auto& tr:seq.transitions)
         {
@@ -169,7 +227,23 @@ public:
         {
             g.setColour(juce::Colours::orange);g.fillRect(0,laneY(dropIndex),bounds.getWidth(),3);
         }
-        const int playX=headerW+(int)std::lround((owner.playback.position()-owner.visibleStart)*pps);
+        if(owner.recording.active())
+        {
+            const double now=owner.transportPosition(),start=owner.recordingStart;
+            for(size_t i=0;i<seq.tracks.size();++i)
+            {
+                const auto& t=seq.tracks[i];if(!movie::recordsCaptureInput(t))continue;
+                const int y=laneY((int)i)+3,h=t.heightPixels-8;if(y+h<top || y>getHeight())continue;
+                const int x0=headerW+(int)std::lround((start-owner.visibleStart)*pps),x1=headerW+(int)std::lround((now-owner.visibleStart)*pps);
+                juce::Rectangle<int> box(x0,y,std::max(4,x1-x0),h);
+                g.saveState();g.reduceClipRegion(headerW,top,std::max(0,bounds.getWidth()-headerW),std::max(0,getHeight()-top));
+                g.setColour(juce::Colour(0xffd01f2f).withAlpha(0.65f));g.fillRoundedRectangle(box.toFloat(),4);
+                g.setColour(juce::Colour(0xffff6b78));g.drawRoundedRectangle(box.toFloat(),4,1.5f);
+                g.setColour(juce::Colours::white);g.setFont(juce::FontOptions(12));g.drawText("REC  "+t.name,box.reduced(6),juce::Justification::centredLeft,true);
+                g.restoreState();
+            }
+        }
+        const int playX=headerW+(int)std::lround((owner.transportPosition()-owner.visibleStart)*pps);
         if(playX>=headerW && playX<bounds.getWidth()){g.setColour(juce::Colours::red);g.drawVerticalLine(playX,(float)top,(float)getHeight());}
         g.restoreState();
     }
@@ -238,8 +312,11 @@ public:
             }
             return;
         }
-        for(const auto& c:owner.document.sequence.clips)
-            if(owner.document.sequence.owner(c)==t.id && time>=c.startSeconds && time<=c.startSeconds+c.durationSeconds)
+        const auto& allClips=owner.document.sequence.clips;
+        for(auto it=allClips.rbegin();it!=allClips.rend();++it)   // topmost (last drawn) clip wins
+        {
+            const auto& c=*it;
+            if(owner.document.sequence.owner(c)==t.id && time>=c.startSeconds && time<=c.startSeconds+c.durationSeconds && clipRowHit(c,t,e.y))
             {
                 owner.selectClip(c.id);dragClip=c.id;dragOffset=time-c.startSeconds;
                 if(e.mods.isPopupMenu())
@@ -255,6 +332,7 @@ public:
                 }
                 return;
             }
+        }
         owner.selectedClip={};
         if(e.mods.isPopupMenu())
         {
@@ -270,6 +348,15 @@ public:
     }
     void mouseDrag(const juce::MouseEvent& e) override
     {
+        if(dragClip.isNotEmpty() && e.getDistanceFromDragStart()>4)
+        {
+            dragging=true;dragPos=e.getPosition();
+            {const int ci=owner.document.sequence.findClip(dragClip);const bool ok=ci>=0&&dropValid(owner.document.sequence.clips[(size_t)ci],laneAt(e.y));
+             setMouseCursor(ok?juce::MouseCursor::DraggingHandCursor:juce::MouseCursor::CrosshairCursor);}
+            if(e.y<top+20)scroll.setCurrentRangeStart(offset-12);
+            if(e.y>getHeight()-20)scroll.setCurrentRangeStart(offset+12);
+            offset=scroll.getCurrentRangeStart();repaint();return;
+        }
         if(!dragTrack.isEmpty() && e.getDistanceFromDragStart()>6)
         {
             if(e.y<top+20)scroll.setCurrentRangeStart(offset-12);
@@ -299,10 +386,11 @@ public:
             owner.runUi("movie.track.reorder",movie::object({{"trackId",dragTrack},{"order",dropIndex}}));
         if(dragClip.isNotEmpty() && e.getDistanceFromDragStart()>4)
         {
-            const int i=laneAt(e.y);
-            if(i>=0)owner.runUi("movie.timeline.move",movie::object({{"clipId",dragClip},{"trackId",owner.document.sequence.tracks[(size_t)i].id},{"start",owner.document.sequence.snap(std::max(0.0,timeAt(e.x)-dragOffset))}}));
+            const int i=laneAt(e.y);const int ci=owner.document.sequence.findClip(dragClip);
+            if(i>=0 && ci>=0 && !dropValid(owner.document.sequence.clips[(size_t)ci],i))owner.warn("That track cannot hold this clip.");
+            else if(i>=0)owner.runUi("movie.timeline.move",movie::object({{"clipId",dragClip},{"trackId",owner.document.sequence.tracks[(size_t)i].id},{"start",owner.document.sequence.snap(std::max(0.0,timeAt(e.x)-dragOffset))}}));
         }
-        dragClip={};dragTrack={};dropIndex=-1;repaint();
+        dragClip={};dragTrack={};dropIndex=-1;dragging=false;setMouseCursor(juce::MouseCursor::NormalCursor);repaint();
     }
 private:
     juce::Rectangle<int> transitionBox(const movie::Transition& tr)const
@@ -327,5 +415,5 @@ private:
     juce::TextButton add{"+ Add Track"},remove{"Remove Track"},addTransition{"+ Transition"};
     juce::ScrollBar scroll{true};juce::TextEditor rename;
     juce::String dragTransition;double transitionStart=0,transitionDuration=1,transitionOffset=0;int transitionEdge=0;
-    juce::String dragClip,dragTrack,renameId,dragPoint,pointLane;double dragOffset=0,offset=0;int dropIndex=-1;
+    juce::TextButton stackBtn;bool stackTakes=true,dragging=false;juce::Point<int> dragPos;juce::String dragClip,dragTrack,renameId,dragPoint,pointLane;double dragOffset=0,offset=0;int dropIndex=-1;
 };

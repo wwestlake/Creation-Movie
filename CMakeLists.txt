@@ -60,6 +60,11 @@ if(EXISTS "${CREATION_SUITE_SHARED_DIR}/LiteSemRag/CMakeLists.txt")
     set(CM_LITESEMRAG_TARGET creation_suite_litesemrag)
 endif()
 
+# Shared voice synthesis (Kokoro through Sherpa-ONNX). The runtime DLLs are loaded at run time from the exe folder;
+# SHERPA_ONNX_RUNTIME_DIR is where they are copied from. Release DLLs serve both configurations (C API, own CRT use).
+add_subdirectory("${CREATION_SUITE_SHARED_DIR}/VoiceSynthesis" "${CMAKE_CURRENT_BINARY_DIR}/CreationSuiteSharedVoice")
+set(SHERPA_ONNX_RUNTIME_DIR "D:/Djehuti-Deps/sherpa-onnx/v2.0.3/release" CACHE PATH "Folder with sherpa-onnx-c-api.dll, onnxruntime.dll (Sherpa-ONNX v2.0.3 win-x64 shared MD Release)")
+
 set(CM_UI_TARGET "")
 if(EXISTS "${CREATION_SUITE_SHARED_DIR}/UI/CMakeLists.txt")
     add_subdirectory("${CREATION_SUITE_SHARED_DIR}/UI"
@@ -139,6 +144,7 @@ target_sources(CreationMovieApp PRIVATE
     Source/MovieWebCam.cpp
     Source/MoviePlayback.h
     Source/MovieExport.cpp
+    Source/MovieVoice.cpp Source/MovieVoice.h Source/VoicePanel.inc Source/VoiceCommands.inc
     Source/Legal/EulaText.cpp
     Source/Legal/EulaText.h
     Source/Branding.cpp
@@ -159,6 +165,7 @@ target_link_libraries(CreationMovieApp PRIVATE
     ${CM_LITESEMRAG_TARGET}
     ${CM_VIRTUAL_ENGINEER_TARGET}
     ${CM_TIMELINE_TARGET}
+    creation_suite_voice
     ${CM_UI_TARGET}
     ${CM_INTEROP_TARGET}
     movie_ffmpeg
@@ -175,6 +182,17 @@ target_link_libraries(CreationMovieApp PRIVATE
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
+
+if(EXISTS "${SHERPA_ONNX_RUNTIME_DIR}/sherpa-onnx-c-api.dll")
+    add_custom_command(TARGET CreationMovieApp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SHERPA_ONNX_RUNTIME_DIR}/sherpa-onnx-c-api.dll" "${SHERPA_ONNX_RUNTIME_DIR}/onnxruntime.dll"
+                "${SHERPA_ONNX_RUNTIME_DIR}/onnxruntime_providers_shared.dll" "$<TARGET_FILE_DIR:CreationMovieApp>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CREATION_SUITE_SHARED_DIR}/VoiceSynthesis/ThirdParty/sherpa-onnx/LICENSE-sherpa-onnx.txt"
+                "${CREATION_SUITE_SHARED_DIR}/VoiceSynthesis/ThirdParty/LICENSE-kokoro-model-apache-2.0.txt" "$<TARGET_FILE_DIR:CreationMovieApp>"
+        COMMENT "Copying Sherpa-ONNX runtime for voice synthesis")
+else()
+    message(WARNING "Sherpa-ONNX runtime not found in SHERPA_ONNX_RUNTIME_DIR (${SHERPA_ONNX_RUNTIME_DIR}); voice synthesis will report the runtime as missing.")
+endif()
 
 if(WIN32)
     target_link_libraries(CreationMovieApp PRIVATE windowsapp d3d11 dxgi dwmapi mfplat mfreadwrite mfuuid mf ole32 propsys)
