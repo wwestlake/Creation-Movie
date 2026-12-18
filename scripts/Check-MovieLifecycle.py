@@ -83,7 +83,7 @@ def passed(label):
 
 # Refuse to take over an app that somebody already has open.
 try:
-    existing = http(vfs + '/suite/entry?path=agents/movie.json')
+    existing = ({a['app']: a for a in http(vfs + '/suite/apps')})['movie']
     token, base = existing['token'], existing['baseUrl']
     try:
         get('/v1/status')
@@ -103,7 +103,7 @@ try:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
-            discovery = http(vfs + '/suite/entry?path=agents/movie.json')
+            discovery = ({a['app']: a for a in http(vfs + '/suite/apps')})['movie']
             token, base = discovery['token'], discovery['baseUrl']
             get('/v1/status')
             break

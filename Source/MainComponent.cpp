@@ -12,6 +12,9 @@
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/assets/VfsEntryInputStream.h>
 #include <creation/suite/SuiteSettings.h>
+#include <creation/suite/SuiteStoragePaths.h>
+#include <creation/voice/AudioUtil.h>
+#include <creation/voice/PronunciationRules.h>
 #include <creation/services/SuiteVfsJsonStore.h>
 #include <creation/ui/SuiteEulaPanel.h>
 #include <creation/ui/SuiteJUCEApplication.h>
@@ -42,6 +45,42 @@ juce::String formatTimecode(double seconds, int fpsNum, int fpsDen)
     const int mins = (int) ((totalSecs / 60) % 60);
     const int hours = (int) (totalSecs / 3600);
     return juce::String::formatted("%02d:%02d:%02d:%02d", hours, mins, secs, frames);
+}
+
+// Time entry: a number of seconds, "12.5", "mm:ss", "hh:mm:ss" or "hh:mm:ss:ff" (frames of the project rate).
+bool parseTimeValue(const juce::var& v, int fpsNum, int fpsDen, double& seconds)
+{
+    if (v.isInt() || v.isInt64() || v.isDouble()) { seconds = (double) v; return std::isfinite(seconds); }
+    const auto text = v.toString().trim();
+    if (text.isEmpty()) return false;
+    const double fps = fpsDen > 0 && fpsNum > 0 ? (double) fpsNum / fpsDen : 30.0;
+    if (! text.containsChar(':')) { if (! text.containsOnly("0123456789.")) return false; seconds = text.getDoubleValue(); return true; }
+    juce::StringArray parts; parts.addTokens(text, ":", "");
+    if (parts.size() < 2 || parts.size() > 4) return false;
+    for (const auto& part : parts) if (part.isEmpty() || ! part.containsOnly("0123456789.")) return false;
+    double total = 0.0;
+    if (parts.size() == 4) { total = parts[0].getDoubleValue() * 3600 + parts[1].getDoubleValue() * 60 + parts[2].getDoubleValue() + parts[3].getDoubleValue() / fps; }
+    else if (parts.size() == 3) total = parts[0].getDoubleValue() * 3600 + parts[1].getDoubleValue() * 60 + parts[2].getDoubleValue();
+    else total = parts[0].getDoubleValue() * 60 + parts[1].getDoubleValue();
+    seconds = total; return true;
+}
+
+// Resolves and validates the range to render. mode: "entire" | "custom". Times snap to whole frames.
+bool resolveRenderRange(const juce::String& mode, const juce::var& startIn, const juce::var& endIn, const movie::Sequence& seq,
+                        double& start, double& end, juce::String& error)
+{
+    const double total = seq.duration(), fs = seq.frameSeconds();
+    if (mode == "entire" || mode.isEmpty()) { start = 0.0; end = total; return true; }
+    if (mode != "custom") { error = "Unknown render range \"" + mode + "\". Available: entire, custom."; return false; }
+    start = 0.0; end = total;
+    if (! startIn.isVoid() && ! parseTimeValue(startIn, seq.fpsNum, seq.fpsDen, start)) { error = "Start time is not a valid time."; return false; }
+    if (! endIn.isVoid() && ! parseTimeValue(endIn, seq.fpsNum, seq.fpsDen, end)) { error = "End time is not a valid time."; return false; }
+    start = seq.snap(start); end = seq.snap(end);
+    if (start < 0.0) { error = "Start time cannot be before the beginning of the timeline."; return false; }
+    if (end > total + fs * 0.5) { error = "End time is past the end of the occupied timeline (" + formatTimecode(total, seq.fpsNum, seq.fpsDen) + ")."; return false; }
+    end = std::min(end, total);
+    if (end - start < fs * 0.5) { error = "The end time must be at least one frame after the start time."; return false; }
+    return true;
 }
 
 juce::var schemaObj(std::initializer_list<std::pair<juce::Identifier, juce::var>> props,
@@ -356,6 +395,15 @@ public:
         const auto inputName=trackIndex>=0?seq.tracks[(size_t)trackIndex].name:juce::String();
         g.drawText(live?"MONITOR / "+capture.state+" / "+inputName:(sourceMode ? "SRC  " : "TIMELINE  ") + tc,
                    bounds.getX() + 14, bounds.getY() + 8, badgeWidth-12, 24, juce::Justification::centredLeft);
+        if(owner.recording.active())
+        {
+            const auto recTime=formatTimecode(owner.transportPosition(),seq.fpsNum,seq.fpsDen);
+            const bool blink=(juce::Time::getMillisecondCounter()/500)%2==0;
+            const int rw=150;juce::Rectangle<float> rec((float)bounds.getRight()-rw-8,(float)bounds.getY()+8,(float)rw,24);
+            g.setColour(juce::Colour(0xffd01f2f));g.fillRoundedRectangle(rec,4.0f);
+            g.setColour(blink?juce::Colours::white:juce::Colour(0x66ffffff));g.fillEllipse(rec.getX()+8,rec.getY()+7,10,10);
+            g.setColour(juce::Colours::white);g.setFont(juce::FontOptions(12.0f,juce::Font::bold));g.drawText("REC  "+recTime,rec.withTrimmedLeft(22),juce::Justification::centredLeft);
+        }
 
         // Scrub bar
         g.setColour(juce::Colour(0xff1e293b));
@@ -590,6 +638,7 @@ private:
 #include "EffectsPanel.inc"
 #include "TrackInspector.inc"
 #include "TransitionPanel.inc"
+#include "VoicePanel.inc"
 #include "MovieTransitionCards.h"
 #include "TrackUiCheck.inc"
 
@@ -692,6 +741,7 @@ MainComponent::MainComponent()
     trackInspector = std::make_unique<TrackInspector>(*this);
     effectsPanel = std::make_unique<EffectsPanel>(*this);
     transitionPanel=std::make_unique<TransitionPanel>(*this);
+    voicePanel=std::make_unique<VoicePanel>(*this);
     engineer.setShippedCards(movie::transitionCards());
     chat = std::make_unique<creation::agent::EngineerChat>(engineer);
     cards = std::make_unique<creation::agent::CardsPanel>(engineer);
@@ -704,6 +754,7 @@ MainComponent::MainComponent()
     dock->registerPanel("timeline", "Timeline", std::make_unique<NonOwningHost>(*timeline), Zone::Bottom);
     dock->registerPanel("track-inspector", "Track Inspector", std::make_unique<NonOwningHost>(*trackInspector), Zone::Right);
     dock->registerPanel("transitions","Transitions",std::make_unique<NonOwningHost>(*transitionPanel),Zone::Right);
+    dock->registerPanel("voice","Voice",std::make_unique<NonOwningHost>(*voicePanel),Zone::Right);
     dock->registerPanel("effects", "Effects", std::make_unique<NonOwningHost>(*effectsPanel), Zone::Right);
     dock->registerPanel("inspector", "Inspector", std::make_unique<NonOwningHost>(*inspector), Zone::Right);
     dock->registerPanel("engineer", "Virtual Engineer", std::make_unique<NonOwningHost>(*chat), Zone::Right);
@@ -1000,6 +1051,7 @@ MainComponent::Result MainComponent::execute(const juce::String& name, const juc
             {"width",image.getWidth()},{"height",image.getHeight()},{"showing",monitor->isShowing()}}));
     }
 #endif
+    if(name.startsWith("movie.voice."))return executeVoice(name,a);
     if(name=="movie.capture.monitor.status")return Result::success(captureViewerStatus());
     if(name=="movie.capture.monitor")
     {
@@ -1015,7 +1067,7 @@ MainComponent::Result MainComponent::execute(const juce::String& name, const juc
     if(name=="movie.recording.readiness")return Result::success(recording.readiness(document.sequence));
     if(name=="movie.recording.status" || name=="movie.recording.results")return Result::success(recording.status());
     if(name=="movie.recording.start")
-    {if(job->status=="running")return Result::failure("job_busy","Wait for the project/media job before recording.");const auto error=recording.start(document.sequence,a.getProperty("position",playback.position()));if(error.isNotEmpty())return Result::failure("recording_rejected",error);return Result::success(recording.status());}
+    {if(job->status=="running")return Result::failure("job_busy","Wait for the project/media job before recording.");const double startPosition=a.getProperty("position",playback.position());const auto error=recording.start(document.sequence,startPosition);if(error.isNotEmpty())return Result::failure("recording_rejected",error);recordingStart=startPosition;playback.play(false);return Result::success(recording.status());}
     if(name=="movie.recording.stop"){recording.stop();return Result::success(recording.status());}
     if(name=="movie.recording.recover")
     {
@@ -1377,6 +1429,7 @@ MainComponent::Result MainComponent::execute(const juce::String& name, const juc
 
     if (name == "movie.transport.play")
     {
+        if(monitoredCaptureTrack.isNotEmpty() && !recording.active())monitorCaptureInput({});   // play the edited timeline, not the live input
         playback.play(true);
         refresh();
         return Result::success(state(), { "Started playback" });
@@ -1432,6 +1485,15 @@ MainComponent::Result MainComponent::execute(const juce::String& name, const juc
         opts.width = (int) a.getProperty("width", 0);
         opts.height = (int) a.getProperty("height", 0);
         opts.overwrite = (bool) a.getProperty("overwrite", false);
+        juce::String rangeError;
+        if (! resolveRenderRange(a.getProperty("range", "entire").toString(), a.getProperty("start", juce::var()), a.getProperty("end", juce::var()),
+                                 document.sequence, opts.start, opts.end, rangeError))
+            return Result::failure("invalid_range", rangeError);
+        const auto rangeInfo = movie::object({ { "range", a.getProperty("range", "entire").toString().isEmpty() ? juce::String("entire") : a.getProperty("range", "entire").toString() },
+                                               { "start", opts.start }, { "end", opts.end }, { "duration", opts.end - opts.start },
+                                               { "frames", (juce::int64) std::llround((opts.end - opts.start) / document.sequence.frameSeconds()) },
+                                               { "startTimecode", formatTimecode(opts.start, document.sequence.fpsNum, document.sequence.fpsDen) },
+                                               { "endTimecode", formatTimecode(opts.end, document.sequence.fpsNum, document.sequence.fpsDen) } });
 
         if (opts.destination.getFullPathName().trim().isEmpty())
             return Result::failure("invalid_destination", "Export destination path is required.");
@@ -1441,8 +1503,8 @@ MainComponent::Result MainComponent::execute(const juce::String& name, const juc
             return Result::failure("destination_exists", "Destination file already exists and overwrite is false.");
 
         const auto seqSnapshot = document.sequence;
-        return startJob("export",
-            [seqSnapshot, opts](Job& j) -> juce::var
+        auto started = startJob("export",
+            [seqSnapshot, opts, rangeInfo](Job& j) -> juce::var
             {
                 movie::exportSequence(seqSnapshot, opts, j.cancel, [&j](double p) { j.progress = p; });
                 auto verifyStream = opts.destination.createInputStream();
@@ -1454,9 +1516,12 @@ MainComponent::Result MainComponent::execute(const juce::String& name, const juc
                     { "path", opts.destination.getFullPathName() },
                     { "preset", opts.preset },
                     { "bytes", (juce::int64) opts.destination.getSize() },
+                    { "range", rangeInfo },
                     { "info", verifyProbe.info().toJson() }
                 });
             });
+        if (started.ok && job) { job->info = rangeInfo; refresh(); }
+        return started;
     }
 
     return Result::failure("unknown_command", "Unknown Movie command: " + name);
@@ -1505,6 +1570,7 @@ void MainComponent::registerCommands()
         api.addAppCommand(name, desc, schema, handler);
     };
 
+    registerVoiceCommands(reg);
     reg("movie.state.get", "Get Movie State", "Returns sequence, transport, selection, and background job state.",
         Effect::read, schemaObj({}));
     reg("movie.media.refresh", "Refresh Shared Project Media", "Resolve compatible media from the shared project catalog without importing or duplicating it.", Effect::read, schemaObj({}));
@@ -1660,7 +1726,11 @@ void MainComponent::registerCommands()
             { "preset", movie::object({ { "type", "string" } }) },
             { "width", movie::object({ { "type", "integer" } }) },
             { "height", movie::object({ { "type", "integer" } }) },
-            { "overwrite", movie::object({ { "type", "boolean" } }) }
+            { "overwrite", movie::object({ { "type", "boolean" } }) },
+            { "range", movie::object({ { "type", "string" }, { "enum", juce::Array<juce::var>{ "entire", "custom" } },
+                { "description", "entire (default): the whole occupied timeline. custom: render start..end of the timeline; the timeline and media are not modified." } }) },
+            { "start", movie::object({ { "description", "Custom range start: seconds, or \"mm:ss\", \"hh:mm:ss\", \"hh:mm:ss:ff\". Default 0." } }) },
+            { "end", movie::object({ { "description", "Custom range end, same forms. Default end of timeline. Must be after start and not past the timeline end." } }) }
         }, { "path" }));
 
     api.addAppEndpoint("state", "Full Movie state including sequence, transport, and active job", [this] { return state(); });
@@ -1715,6 +1785,7 @@ void MainComponent::changed()
         selectedTrack=document.sequence.tracks.empty()?juce::String():document.sequence.tracks.front().id;
     if(std::none_of(document.sequence.transitions.begin(),document.sequence.transitions.end(),[&](const movie::Transition& tr){return tr.id==selectedTransition;}))selectedTransition={};
     if(transitionPanel)transitionPanel->sync();
+    if(voicePanel)voicePanel->syncSegments();
     if(trackInspector)trackInspector->sync();
     if(effectsPanel)effectsPanel->sync();
     if(timeline)timeline->sync();
@@ -1726,12 +1797,19 @@ void MainComponent::changed()
     refresh();
 }
 
+double MainComponent::transportPosition() const
+{
+    if(!recording.active())return playback.position();
+    const auto status=recording.status();const auto state=status["state"].toString();
+    return (state=="recording" || state=="stopping")?recordingStart+std::max(0.0,(double)status["elapsed"]):recordingStart;
+}
+
 void MainComponent::refresh()
 {
     const auto& seq = document.sequence;
     header.setProjectLabel("Project: " + seq.name + (document.dirty ? " *" : ""));
-    header.setPlaybackVisualState(playback.playing(), false);
-    timecode.setText(formatTimecode(playback.position(), seq.fpsNum, seq.fpsDen)
+    header.setPlaybackVisualState(playback.playing() || recording.active(), recording.active());
+    timecode.setText(formatTimecode(transportPosition(), seq.fpsNum, seq.fpsDen)
                      + " / " + formatTimecode(seq.duration(), seq.fpsNum, seq.fpsDen),
                      juce::dontSendNotification);
 
@@ -1837,6 +1915,7 @@ juce::var MainComponent::jobs() const
         { "status", job->status },
         { "progress", job->progress.load() },
         { "error", job->error },
+        { "info", job->info },
         { "result", job->result }
     });
 }
@@ -1858,12 +1937,69 @@ void MainComponent::chooseImport()
 
 void MainComponent::chooseExport()
 {
+    // Render range first (mode, start, end, resulting duration), then the destination.
+    const auto& seq = document.sequence;
+    const double total = seq.duration();
+    auto* w = new juce::AlertWindow("Render Movie Sequence", "Choose what part of the timeline to render. The timeline itself is not changed.", juce::MessageBoxIconType::NoIcon);
+    w->addComboBox("mode", { "Entire project", "Custom range" }, "Range:");
+    w->getComboBoxComponent("mode")->setSelectedItemIndex(0, juce::dontSendNotification);
+    w->addTextEditor("start", formatTimecode(0.0, seq.fpsNum, seq.fpsDen), "Start (hh:mm:ss:ff or seconds):");
+    w->addTextEditor("end", formatTimecode(total, seq.fpsNum, seq.fpsDen), "End (hh:mm:ss:ff or seconds):");
+    struct Tools : public juce::Component
+    {
+        juce::Label summary; juce::TextButton startHere { "Start = playhead" }, endHere { "End = playhead" };
+        Tools() { addAndMakeVisible(summary); addAndMakeVisible(startHere); addAndMakeVisible(endHere); summary.setJustificationType(juce::Justification::centredLeft); setSize(360, 56); }
+        void resized() override { auto r = getLocalBounds(); summary.setBounds(r.removeFromTop(26)); startHere.setBounds(r.removeFromLeft(r.getWidth() / 2).reduced(2)); endHere.setBounds(r.reduced(2)); }
+    };
+    auto* tools = new Tools();
+    w->addCustomComponent(tools);
+    w->addButton("Choose file...", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    const juce::Component::SafePointer<juce::AlertWindow> win(w);
+    const auto modeText = [win]() -> juce::String { return win != nullptr && win->getComboBoxComponent("mode")->getSelectedItemIndex() == 1 ? "custom" : "entire"; };
+    auto update = [this, win, tools, modeText]
+    {
+        if (win == nullptr) return;
+        const bool custom = modeText() == "custom";
+        win->getTextEditor("start")->setEnabled(custom); win->getTextEditor("end")->setEnabled(custom);
+        tools->startHere.setEnabled(custom); tools->endHere.setEnabled(custom);
+        double a = 0, b = 0; juce::String error;
+        if (resolveRenderRange(modeText(), win->getTextEditor("start")->getText(), win->getTextEditor("end")->getText(), document.sequence, a, b, error))
+        {
+            tools->summary.setColour(juce::Label::textColourId, juce::Colours::white);
+            tools->summary.setText("Output duration: " + formatTimecode(b - a, document.sequence.fpsNum, document.sequence.fpsDen)
+                                   + "  (" + juce::String(std::llround((b - a) / document.sequence.frameSeconds())) + " frames)", juce::dontSendNotification);
+        }
+        else { tools->summary.setColour(juce::Label::textColourId, juce::Colours::orangered); tools->summary.setText(error, juce::dontSendNotification); }
+    };
+    w->getComboBoxComponent("mode")->onChange = update;
+    w->getTextEditor("start")->onTextChange = update; w->getTextEditor("end")->onTextChange = update;
+    tools->startHere.onClick = [this, win, update] { if (win != nullptr) { win->getTextEditor("start")->setText(formatTimecode(transportPosition(), document.sequence.fpsNum, document.sequence.fpsDen)); update(); } };
+    tools->endHere.onClick = [this, win, update] { if (win != nullptr) { win->getTextEditor("end")->setText(formatTimecode(transportPosition(), document.sequence.fpsNum, document.sequence.fpsDen)); update(); } };
+    update();
+    w->enterModalState(true, juce::ModalCallbackFunction::create([this, win, modeText](int result)
+    {
+        if (result != 1 || win == nullptr) return;
+        const auto mode = modeText();
+        const auto startText = win->getTextEditor("start")->getText(), endText = win->getTextEditor("end")->getText();
+        double a = 0, b = 0; juce::String error;
+        if (! resolveRenderRange(mode, startText, endText, document.sequence, a, b, error))
+        {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Render range", error);
+            return;
+        }
+        chooseExportDestination(mode, startText, endText);
+    }), true);
+}
+
+void MainComponent::chooseExportDestination(const juce::String& mode, const juce::String& startText, const juce::String& endText)
+{
     chooser = std::make_unique<juce::FileChooser>(
         "Export Movie Sequence",
         juce::File(),
         "*.mp4;*.mov;*.mkv");
     chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-        [this](const juce::FileChooser& fc)
+        [this, mode, startText, endText](const juce::FileChooser& fc)
         {
             auto file = fc.getResult();
             if (file == juce::File())
@@ -1876,7 +2012,10 @@ void MainComponent::chooseExport()
             runUi("movie.export", movie::object({
                 { "path", file.getFullPathName() },
                 { "preset", preset },
-                { "overwrite", true }
+                { "overwrite", true },
+                { "range", mode },
+                { "start", startText },
+                { "end", endText }
             }));
         });
 }
@@ -2023,6 +2162,11 @@ void MainComponent::warn(const juce::String& msg)
 void MainComponent::timerCallback()
 {
     syncVisualCapture();pollRecording();
+    if(recording.active() && timeline)
+    {
+        const double visibleSeconds=std::max(5.0,(timeline->getWidth()-260)/std::max(5.0,pixelsPerSecond)),head=transportPosition();
+        if(head<visibleStart || head>visibleStart+visibleSeconds-1.0)visibleStart=std::max(0.0,head-visibleSeconds*0.5);
+    }
     const auto connection=visualCapture.webcamStatus();const auto connectionState=connection["state"].toString();
     const auto description=connectionState=="connected"?juce::String("Connected — ready for video/audio source assignment")
         :connectionState=="pairing"?juce::String("Waiting for phone")
@@ -2057,6 +2201,7 @@ void MainComponent::publishRecording(const juce::var& take)
     if(take["projectId"].toString()!=session.getProjectId())throw std::runtime_error("Recording belongs to another project; assets remain retained in its VFS take journal.");
     juce::String error;if(!document.edit("recording.publish",take,error))throw std::runtime_error(error.toStdString());
     lastStatus="Recording "+take["state"].toString()+". Media retained in the project; unavailable target bindings remain unplaced in Media Library.";
+    if(take["state"].toString()=="completed" || take["state"].toString()=="partial"){monitorCaptureInput({});playback.seek(std::max(recordingEnd,(double)take["timelinePosition"]));}   // show the recorded footage on the timeline
     if(const auto* tracks=take["tracks"].getArray())for(const auto& track:*tracks)
         if(track["error"].toString().isNotEmpty())lastStatus+=" "+track["trackId"].toString()+": "+track["error"].toString();
 }
@@ -2064,7 +2209,8 @@ void MainComponent::pollRecording()
 {
     const auto status=recording.status();const auto state=status["state"].toString();
     if(state=="failed" && status["error"].toString().isNotEmpty())lastStatus="Recording failed: "+status["error"].toString();
-    if(recording.active())lastStatus="Recording: "+state+" / "+juce::String((double)status["elapsed"],1)+" s / "+status["error"].toString();
+    if(recording.active()&&(state=="recording"||state=="stopping"))recordingEnd=recordingStart+std::max(0.0,(double)status["elapsed"]);
+    if(recording.active())lastStatus=(state=="recording"?juce::String("REC  ")+formatTimecode(transportPosition(),document.sequence.fpsNum,document.sequence.fpsDen)+"  ("+juce::String((double)status["elapsed"],1)+" s)":juce::String("Recording: ")+state)+(status["error"].toString().isNotEmpty()?" / "+status["error"].toString():juce::String());
     if((bool)status["pendingPublication"] && job->status!="running")
     {
         const auto results=recording.takeResults();try{publishRecording(results);execute("movie.project.save",movie::object({}));}catch(const std::exception& e){warn(e.what());}
@@ -2246,3 +2392,5 @@ void MainComponent::disconnectPhone()
     runUi("movie.webcam.stop");
     if(phonePairingWindow)phonePairingWindow->closeButtonPressed();
 }
+
+#include "VoiceCommands.inc"

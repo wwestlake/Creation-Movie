@@ -48,7 +48,8 @@ juce::var Sequence::toJson() const
             {"sourceIn",x.sourceStartSeconds},{"sourceDuration",x.sourceDurationSeconds},{"params",params}}));
     }
     return object({{"schema","djehuti-movie-sequence"},{"version",6},{"name",name},{"width",width},{"height",height},
-        {"fpsNum",fpsNum},{"fpsDen",fpsDen},{"tracks",t},{"media",a},{"clips",c},{"transitions",transitionsJson}});
+        {"fpsNum",fpsNum},{"fpsDen",fpsDen},{"tracks",t},{"media",a},{"clips",c},{"transitions",transitionsJson},
+        {"narration",narration.clone()},{"narrationLexicon",narrationLexicon.clone()}});
 }
 bool Sequence::fromJson(const juce::var& v, Sequence& result, juce::String& error)
 {
@@ -152,8 +153,17 @@ bool Sequence::fromJson(const juce::var& v, Sequence& result, juce::String& erro
         for(const auto& item:*transitions){Transition tr;if(!Transition::fromJson(item,tr,error))return false;s.transitions.push_back(tr);}
         if(!validateTransitions(s,error))return false;
     }
+    if(v["narration"].isArray())
+    {
+        const auto* list=v["narration"].getArray();if(list->size()>20000)return fail("Too many narration segments.");
+        std::set<juce::String> segmentIds;
+        for(const auto& e:*list)if(!e.isObject() || e["id"].toString().isEmpty() || !segmentIds.insert(e["id"].toString()).second)return fail("Invalid narration segment.");
+        s.narration=v["narration"].clone();
+    }
+    if(v["narrationLexicon"].isArray()){if(v["narrationLexicon"].getArray()->size()>5000)return fail("Too many pronunciation entries.");s.narrationLexicon=v["narrationLexicon"].clone();}
     result=std::move(s); return true;
 }
+int Sequence::findNarration(const juce::String& id) const{if(const auto* list=narration.getArray())for(int i=0;i<list->size();++i)if((*list)[i]["id"].toString()==id)return i;return -1;}
 struct Document::Edit : juce::UndoableAction
 {
     Document& d; Sequence before, after;
@@ -292,6 +302,67 @@ bool Document::edit(const juce::String& command,const juce::var& a,juce::String&
             }
             else return fail("Unknown track operation.");
         }
+        s.resolveTrackIndices();
+    }
+    else if(command=="narration.lexicon")
+    {
+        if(!a["entries"].isArray())return fail("entries must be an array of {word, spoken}.");
+        s.narrationLexicon=a["entries"].clone();
+    }
+    else if(command=="narration.remove")
+    {
+        const int ni=s.findNarration(a["segmentId"].toString());if(ni<0)return fail("Unknown narration segment.");
+        s.narration=s.narration.clone();
+        if((bool)a.getProperty("removeClip",false))
+        {
+            const int ci=s.findClip(s.narration.getArray()->getReference(ni)["clipId"].toString());
+            if(ci>=0){creation::timeline::deleteClip(s.clips,ci);s.transitions.erase(std::remove_if(s.transitions.begin(),s.transitions.end(),[&](const Transition& tr){return s.findClip(tr.outgoing)<0 || s.findClip(tr.incoming)<0;}),s.transitions.end());}
+        }
+        s.narration.getArray()->remove(ni);
+    }
+    else if(command=="narration.apply")
+    {
+        // One undoable step: upsert a narration segment and (when media is supplied) create or refresh its audio clip.
+        // A segment that already has a clip keeps that clip's identity, position, track and effects; only its media changes.
+        if(!a["segment"].isObject() || a["segment"]["id"].toString().isEmpty())return fail("Missing narration segment.");
+        s.narration=s.narration.clone();
+        auto segment=a["segment"].clone();
+        const int ni=s.findNarration(segment["id"].toString());
+        if(ni>=0){auto old=s.narration.getArray()->getReference(ni);if(auto* o=old.getDynamicObject())for(const auto& p:o->getProperties())if(!segment.hasProperty(p.name))segment.getDynamicObject()->setProperty(p.name,p.value);}
+        if(a.hasProperty("mediaId"))
+        {
+            const auto* m=s.findMedia(a["mediaId"].toString(),a["versionId"].toString());if(!m || !m->info.hasAudio)return fail("Unknown narration media.");
+            int ci=s.findClip(segment["clipId"].toString());
+            const auto dur=s.snap(std::floor(m->info.duration/s.frameSeconds())*s.frameSeconds());
+            if(ci>=0)
+            {
+                auto& c=s.clips[(size_t)ci];c.assetId=m->id;c.assetVersionId=m->versionId;c.displayName=m->name;c.sourceStartSeconds=0;c.sourceDurationSeconds=m->info.duration;c.durationSeconds=std::max(dur,s.frameSeconds());
+                if(a.hasProperty("start"))c.startSeconds=s.snap((double)a["start"]);
+            }
+            else
+            {
+                int ti=s.findTrack(a["trackId"].toString());
+                if(ti<0 && a["trackName"].toString().isNotEmpty())
+                {
+                    for(size_t k=0;k<s.tracks.size();++k)if(s.tracks[k].type=="audio" && s.tracks[k].name==a["trackName"].toString()){ti=(int)k;break;}
+                    if(ti<0){Track t;t.id=juce::Uuid().toString();t.type="audio";t.name=a["trackName"].toString();s.tracks.push_back(t);ti=(int)s.tracks.size()-1;}
+                }
+                if(ti<0)for(size_t k=0;k<s.tracks.size();++k)if(s.tracks[k].type=="audio"){ti=(int)k;break;}
+                if(ti<0)return fail("No audio track to place narration on. Name a track with trackName or create one.");
+                if(s.tracks[(size_t)ti].type!="audio" && !s.tracks[(size_t)ti].legacyMixed)return fail("Narration needs an audio track.");
+                Clip c;c.id=juce::Uuid().toString();c.kind=creation::timeline::ClipKind::audio;c.trackIndex=ti;c.assetId=m->id;c.assetVersionId=m->versionId;
+                c.displayName=m->name;c.startSeconds=s.snap((double)a.getProperty("start",s.duration()));c.sourceStartSeconds=0;c.sourceDurationSeconds=m->info.duration;
+                c.durationSeconds=std::max(dur,s.frameSeconds());
+                s.clips.push_back(c);s.clipTracks[c.id]=s.tracks[(size_t)ti].id;
+                segment.getDynamicObject()->setProperty("clipId",c.id);
+            }
+            segment.getDynamicObject()->setProperty("mediaId",m->id);segment.getDynamicObject()->setProperty("mediaVersionId",m->versionId);
+            segment.getDynamicObject()->setProperty("durationSeconds",m->info.duration);
+            const auto owner=s.owner(s.clips[(size_t)s.findClip(segment["clipId"].toString())]);
+            segment.getDynamicObject()->setProperty("trackId",owner);
+            segment.getDynamicObject()->setProperty("start",s.clips[(size_t)s.findClip(segment["clipId"].toString())].startSeconds);
+        }
+        if(ni>=0)s.narration.getArray()->set(ni,segment);else s.narration.getArray()->add(segment);
         s.resolveTrackIndices();
     }
     else if(command=="place" || command=="title")

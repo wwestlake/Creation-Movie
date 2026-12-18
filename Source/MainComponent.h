@@ -3,6 +3,7 @@
 #include "MoviePlayback.h"
 #include "MovieVisualCapture.h"
 #include "MovieRecording.h"
+#include "MovieVoice.h"
 #include <creation/assets/ProjectSession.h>
 #include <creation/agent/AgentApi.h>
 #include <creation/agent/EngineerChat.h>
@@ -24,15 +25,21 @@ private:
     void showCaptureInputs(juce::Component*);
     void monitorCaptureInput(const juce::String&);
     juce::var captureViewerStatus() const;
+    using Result=creation::agent::ToolResult;
+    class VoicePanel;
+    Result executeVoice(const juce::String&,const juce::var&);
+    void registerVoiceCommands(const std::function<void(const juce::String&,const juce::String&,const juce::String&,creation::agent::Effect,juce::var)>&);
+    juce::var segmentView(const juce::var&) const;
+    juce::var upsertNarrationSegment(const juce::var&) const;
+    std::map<juce::String,std::shared_ptr<movie::voice::Preview>> previews;std::vector<juce::String> previewOrder;
     class Library;class Monitor;class Timeline;class Inspector;class TrackInspector;class EffectsPanel;class AutomationEditor;class TransitionPanel;
     struct Job
     {
         // Message-thread fields. Workers may access only progress and cancel.
         juce::String id,type,projectId,status{"idle"},error;
-        juce::var result;
+        juce::var result,info;   // info: resolved parameters known at start (e.g. render range)
         std::atomic<double> progress{0};std::atomic<bool> cancel{false};
     };
-    using Result=creation::agent::ToolResult;
     Result execute(const juce::String&,const juce::var&);
     Result startJob(const juce::String&,std::function<juce::var(Job&)>,std::function<void(const juce::var&)> completed = {});
     void registerCommands();void runUi(const juce::String&,const juce::var& = movie::object({}));
@@ -51,7 +58,7 @@ private:
     std::unique_ptr<TrackUiCheck> trackUiCheck;
 #endif
     juce::var state()const;juce::var jobs()const;
-    void chooseImport();void chooseExport();void newProjectDialog();void openProjectMenu();void titleDialog();void showSettings();void showHelp();
+    void chooseImport();void chooseExport();void chooseExportDestination(const juce::String& mode,const juce::String& startText,const juce::String& endText);void newProjectDialog();void openProjectMenu();void titleDialog();void showSettings();void showHelp();
     void warn(const juce::String&);void timerCallback()override;
     juce::StringArray getMenuBarNames()override;
     juce::PopupMenu getMenuForIndex(int,const juce::String&)override;
@@ -62,6 +69,8 @@ private:
     movie::VisualCapture visualCapture;
     movie::RecordingCoordinator recording{visualCapture};
     bool quitAfterRecording=false;
+    double recordingStart=0.0;double recordingEnd=0.0;            // timeline position where the active take began
+    double transportPosition() const;     // playhead: follows the take while recording, otherwise the playback position
     void pollRecording();void publishRecording(const juce::var&);
     bool liveSourceSelected() const;
     void syncVisualCapture();
@@ -81,6 +90,7 @@ private:
     std::unique_ptr<TrackInspector> trackInspector;
     std::unique_ptr<EffectsPanel> effectsPanel;
     std::unique_ptr<TransitionPanel> transitionPanel;
+    std::unique_ptr<VoicePanel> voicePanel;
     std::unique_ptr<creation::agent::EngineerChat> chat;
     std::unique_ptr<creation::agent::CardsPanel> cards;
     std::unique_ptr<CreationDock::DockManager> dock;
