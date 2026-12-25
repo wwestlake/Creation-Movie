@@ -7,6 +7,7 @@
 #include <creation/assets/ProjectSession.h>
 #include <creation/agent/AgentApi.h>
 #include <creation/agent/EngineerChat.h>
+#include <creation/agent/SuiteAssistantConversation.h>
 #include <creation/agent/CardsPanel.h>
 #include <creation/ui/CreationSuiteHeaderBar.h>
 #include <creation/ui/SuiteDesktopAuthSession.h>
@@ -78,6 +79,8 @@ private:
     creation::suite::SuiteSettings settings;
     creation::agent::VirtualEngineer engineer{creation::assets::SuiteAppDomain::movie};
     creation::agent::AgentApi api{engineer};
+    // Every connected AI assistant (BYOK, local, remote through the MCP gateway) in its own panel.
+    creation::agent::SuiteAssistantConversation assistants{engineer, api};
     creation::ui::SuiteDesktopAuthSession auth{"movie"};
     CreationSuiteHeaderBar header;
     juce::LookAndFeel_V4 look;

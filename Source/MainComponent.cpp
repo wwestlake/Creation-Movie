@@ -758,6 +758,7 @@ MainComponent::MainComponent()
     dock->registerPanel("effects", "Effects", std::make_unique<NonOwningHost>(*effectsPanel), Zone::Right);
     dock->registerPanel("inspector", "Inspector", std::make_unique<NonOwningHost>(*inspector), Zone::Right);
     dock->registerPanel("engineer", "Virtual Engineer", std::make_unique<NonOwningHost>(*chat), Zone::Right);
+    dock->registerPanel("assistants", "AI Assistants", std::make_unique<NonOwningHost>(assistants.host()), Zone::Right);
     dock->registerPanel("cards", "Cards", std::make_unique<NonOwningHost>(*cards), Zone::Right);
     dock->activatePanel("program");
     dock->activatePanel("inspector");
@@ -2334,6 +2335,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int, const juce::String& menuName
     else if (menuName == "Help")
     {
         m.addItem(40, "EULA & FFmpeg Licensing...");
+        m.addItem(41, "Connect to LagDaemon...");
     }
     return m;
 }
@@ -2368,6 +2370,9 @@ void MainComponent::menuItemSelected(int id, int)
         case 39: if (dock) dock->activatePanel("effects"); break;
         case 37: if (dock) dock->resetLayout(); break;
         case 40: showHelp(); break;
+        case 41:
+            creation::agent::LagDaemonConnect::connect([this](const juce::String& state) { header.setStatusText(state); });
+            break;
         default: break;
     }
 }
